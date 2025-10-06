@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Jogo: América Latina — Território e População</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-sA+e2g8k2bqS6v9g7gR+8k0q0Q5Q5p3yX2f5g9mYbF0=" crossorigin=""/>
+  <style>
+    body { font-family: Inter, system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial; margin:0; display:flex; flex-direction:column; height:100vh; }
+    header { background: linear-gradient(90deg,#0f172a,#1e293b); color:#fff; padding:14px 18px; display:flex; align-items:center; gap:12px; }
+    header h1 { font-size:18px; margin:0; }
+    #game { display:flex; gap:12px; padding:12px; flex:1; }
+    #map { flex:1; border-radius:10px; overflow:hidden; box-shadow:0 6px 18px rgba(2,6,23,0.2); }
+    #panel { width:360px; background:#fff; border-radius:10px; padding:16px; box-shadow:0 6px 18px rgba(2,6,23,0.08); }
+    .btn { display:inline-block; padding:10px 14px; border-radius:8px; cursor:pointer; background:#0ea5a4; color:#fff; text-decoration:none; border:none; }
+    .btn.secondary { background:#64748b; }
+    .info { margin-top:12px; }
+    .score { font-size:20px; font-weight:700; }
+    .hint { color:#334155; margin-top:8px; }
+    footer { padding:10px 16px; font-size:13px; color:#475569; background:#f8fafc; }
+    .country-list { max-height:220px; overflow:auto; border-radius:8px; padding:8px; border:1px dashed #e2e8f0; margin-top:8px; }
+    li { margin:6px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Jogo: América Latina — Território e População</h1>
+    <div style="margin-left:auto; opacity:0.9">Modo: <strong>Mapa Interativo</strong></div>
+  </header>
+
+  <div id="game">
+    <div id="map"></div>
+    <div id="panel">
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button id="startBtn" class="btn">Iniciar jogo</button>
+        <button id="nextBtn" class="btn secondary" style="display:none">Próxima</button>
+        <button id="resetBtn" class="btn secondary" style="margin-left:auto; background:#ef4444">Reiniciar</button>
+      </div>
+
+      <div class="info">
+        <div style="margin-top:12px">Pergunta:</div>
+        <div id="question" style="font-size:18px; font-weight:700; margin-top:6px">Clique em "Iniciar jogo" para começar</div>
+
+        <div class="hint" id="hint"></div>
+
+        <div style="margin-top:14px">Pontuação: <span class="score" id="score">0</span></div>
+        <div style="margin-top:6px">Rodada: <span id="round">0</span> / <span id="totalRounds">10</span></div>
+
+        <div style="margin-top:12px">Países na rodada (dica):</div>
+        <ul class="country-list" id="countryList"></ul>
+
+        <div style="margin-top:12px">Modo de jogo:</div>
+        <div style="display:flex; gap:6px; margin-top:8px">
+          <label><input type="radio" name="mode" value="location" checked> Localização (clique no país)</label>
+          <label style="margin-left:8px"><input type="radio" name="mode" value="area"> Ordenar por área</label>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    Dica: se o mapa não aparecer localmente, abra este arquivo com um servidor local (ex: Live Server no VS Code) para evitar problemas de CORS ao carregar GeoJSON externo.
+  </footer>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-RxZj0jzQfQG1r2mC3k4R2u3sLk5mI3bG1b4sF6wGg2Q=" crossorigin=""></script>
+  <script>
+    // Lista de países que consideramos "América Latina" (ISO_A3)
+    const latinCodes = [
+      'ARG','BOL','BRA','CHL','COL','CRI','CUB','DOM','ECU','SLV','GTM','HND','MEX','NIC','PAN','PRY','PER','URY','VEN','BES','GUY'
+    ];
+
+    const totalRounds = 10;
+    let map, geoLayer;
+    let countriesGeo = null;
+    let score = 0;
+    let round = 0;
+    let currentTarget = null;
+    let currentOptions = [];
+
+    const startBtn = document.getElementById('startBtn');
+    const nextBtn = document.getElementById('nextBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const questionEl = document.getElementById('question');
+    const hintEl = document.getElementById('hint');
+    const scoreEl = document.getElementById('score');
+    const roundEl = document.getElementById('round');
+    const totalRoundsEl = document.getElementById('totalRounds');
+    const countryListEl = document.getElementById('countryList');
+
+    totalRoundsEl.textContent = totalRounds;
+
+    function initMap() {
+      map = L.map('map').setView([-15, -60], 3);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 18,
+        attribution: '© OpenStreetMap contributors'
+      }).addTo(map);
+    }
+
+    function styleFeature(feature) {
+      return {
+        color: '#334155', weight:1, fillColor:'#c7d2fe', fillOpacity:0.6
+      };
+    }
+
+    function onEachFeature(feature, layer) {
+      const name = feature.properties.ADMIN || feature.properties.name || '---';
+      layer.bindTooltip(name, {sticky:true});
+      layer.on('click', () => handleCountryClick(feature, layer));
+      layer.on('mouseover', () => layer.setStyle({fillOpacity:0.9}));
+      layer.on('mouseout', () => layer.setStyle({fillOpacity:0.6}));
+    }
+
+    function handleCountryClick(feature, layer) {
+      const selectedISO = feature.properties.ISO_A3 || feature.properties.iso_a3 || feature.properties.ADM0_A3 || '';
+      const mode = document.querySelector('input[name="mode"]:checked').value;
+      if (mode === 'location') {
+        if (!currentTarget) return; // not started
+        if (selectedISO === currentTarget.properties.ISO_A3) {
+          score += 10;
+          scoreEl.textContent = score;
+          questionEl.textContent = `Correto! ${currentTarget.properties.ADMIN} — +10 pontos`;
+          layer.setStyle({fillColor:'#10b981', color:'#064e3b'});
+          nextBtn.style.display = 'inline-block';
+        } else {
+          questionEl.textContent = `Errado. Você clicou em ${feature.properties.ADMIN}. Resposta: ${currentTarget.properties.ADMIN}`;
+          layer.setStyle({fillColor:'#ef4444', color:'#7f1d1d'});
+          nextBtn.style.display = 'inline-block';
+        }
+      }
+    }
+
+    async function loadGeo() {
+      // fonte GeoJSON com países do mundo (pode abrir localmente se necessário)
+      const url = 'https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson';
+      try {
+        const res = await fetch(url);
+        const geo = await res.json();
+        // filtrar para América Latina (pela lista de ISO_A3)
+        const latinFeatures = geo.features.filter(f => {
+          const iso = (f.properties.ISO_A3 || f.properties.iso_a3 || f.properties.ADM0_A3 || '').toUpperCase();
+          return latinCodes.includes(iso);
+        });
+        countriesGeo = { type:'FeatureCollection', features: latinFeatures };
+        renderGeo();
+      } catch (err) {
+        console.error('Erro carregando GeoJSON:', err);
+        questionEl.textContent = 'Erro ao carregar mapa. Verifique conexão ou abra com servidor local.';
+      }
+    }
+
+    function renderGeo() {
+      if (geoLayer) map.removeLayer(geoLayer);
+      geoLayer = L.geoJSON(countriesGeo, { style: styleFeature, onEachFeature: onEachFeature }).addTo(map);
+      map.fitBounds(geoLayer.getBounds(), {padding:[20,20]});
+    }
+
+    function pickRoundOptions() {
+      // escolhe 3 países aleatórios da coleção
+      const arr = countriesGeo.features.slice();
+      shuffle(arr);
+      const options = arr.slice(0,3);
+      return options;
+    }
+
+    function shuffle(array) {
+      for (let i = array.length -1; i>0;i--) {
+        const j = Math.floor(Math.random()*(i+1));
+        [array[i], array[j]] = [array[j], array[i]];
+      }
+      return array;
+    }
+
+    function startGame() {
+      score = 0; round = 0; scoreEl.textContent = score; roundEl.textContent = round;
+      nextBtn.style.display = 'none';
+      startBtn.style.display = 'none';
+      createRound();
+    }
+
+    function createRound() {
+      round++;
+      roundEl.textContent = round;
+      currentOptions = pickRoundOptions();
+      currentTarget = currentOptions[Math.floor(Math.random()*currentOptions.length)];
+
+      // listar dicas
+      countryListEl.innerHTML = '';
+      currentOptions.forEach(f => {
+        const li = document.createElement('li');
+        li.textContent = f.properties.ADMIN;
+        countryListEl.appendChild(li);
+      });
+
+      // pergunta
+      const mode = document.querySelector('input[name="mode"]:checked').value;
+      if (mode === 'location') {
+        questionEl.textContent = `Localize no mapa: ${currentTarget.properties.ADMIN}`;
+        hintEl.textContent = 'Clique no país correto no mapa.';
+      } else {
+        // ordenar por área (não implementamos áreas precisas aqui, então usamos bbox area)
+        questionEl.textContent = `Ordene mentalmente por área (maior → menor): ${currentOptions.map(o=>o.properties.ADMIN).join(' | ')}`;
+        hintEl.textContent = 'Clique em qualquer lugar do mapa para ver um país — neste modo apenas pratique comparação visual.';
+      }
+
+      // reset styles
+      geoLayer.eachLayer(layer => layer.setStyle(styleFeature()));
+      nextBtn.style.display = 'none';
+
+      if (round > totalRounds) finishGame();
+    }
+
+    function finishGame() {
+      questionEl.textContent = `Fim de jogo! Sua pontuação: ${score} pontos em ${totalRounds} rodadas.`;
+      hintEl.textContent = 'Clique em Reiniciar para jogar novamente.';
+      startBtn.style.display = 'inline-block';
+      nextBtn.style.display = 'none';
+      currentTarget = null;
+    }
+
+    // eventos UI
+    startBtn.addEventListener('click', () => {
+      if (!countriesGeo) {
+        questionEl.textContent = 'Carregando mapa — por favor aguarde...';
+        loadGeo().then(() => startGame());
+      } else startGame();
+    });
+
+    nextBtn.addEventListener('click', () => {
+      if (round < totalRounds) createRound(); else finishGame();
+    });
+
+    resetBtn.addEventListener('click', () => {
+      score = 0; round = 0; scoreEl.textContent = score; roundEl.textContent = round; questionEl.textContent='Clique em "Iniciar jogo" para começar'; hintEl.textContent=''; startBtn.style.display='inline-block'; nextBtn.style.display='none';
+      geoLayer && geoLayer.eachLayer(layer => layer.setStyle(styleFeature()));
+    });
+
+    // inicia mapa vazio
+    initMap();
+
+    // dica: quando o usuário clica no mapa e modo é "area", apenas destaca e mostra nome
+    map.on('click', function(e){
+      const mode = document.querySelector('input[name="mode"]:checked').value;
+      if (mode === 'area') {
+        // encontramos o país clicado via eachLayer
+        let found = false;
+        geoLayer.eachLayer(layer => {
+          if (layer.getBounds && layer.getBounds().contains(e.latlng)) {
+            const props = layer.feature.properties;
+            questionEl.textContent = `Você selecionou: ${props.ADMIN}`;
+            layer.setStyle({fillColor:'#60a5fa'});
+            found = true;
+          }
+        });
+        if (!found) questionEl.textContent = 'Nenhum país detectado neste ponto. Clique em outro lugar.';
+      }
+    });
+
+  </script>
+
+</body>
+</html>
